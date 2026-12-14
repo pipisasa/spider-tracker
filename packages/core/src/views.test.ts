@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { formatUnifiedDiff } from "./diff";
 import type { DocumentDiffDto, DocumentVersionDto, TaskDto } from "./contracts";
 import {
+  INBOX_PREVIEW_CHARS,
   actorHandle,
+  commentPreview,
   commentView,
   diffNotes,
   documentDiffView,
@@ -193,5 +195,23 @@ describe("views shared by the CLI and MCP (ST-107)", () => {
       content: "Be kind",
       url: "https://web/d",
     });
+  });
+});
+
+describe("commentPreview (ST-168)", () => {
+  test("puts a comment on one line", () => {
+    expect(commentPreview("  hello\n\n  world\t!  ")).toBe("hello world !");
+  });
+
+  test("cuts a long comment with an ellipsis, never inside a character", () => {
+    const body = "😀".repeat(INBOX_PREVIEW_CHARS + 5);
+    const preview = commentPreview(body);
+    expect([...preview]).toHaveLength(INBOX_PREVIEW_CHARS + 1);
+    expect(preview.endsWith("😀…")).toBe(true);
+  });
+
+  test("keeps a comment of exactly the limit whole", () => {
+    const body = "a".repeat(INBOX_PREVIEW_CHARS);
+    expect(commentPreview(body)).toBe(body);
   });
 });

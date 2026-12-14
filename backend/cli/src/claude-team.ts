@@ -102,7 +102,7 @@ export function windowArgv(
     ...self,
     "claude",
     entry.ref,
-    ...(opts.channel ? [] : ["--no-channel"]),
+    ...(opts.channel ? ["--channel"] : []),
     ...(opts.permissionMode ? ["--permission-mode", opts.permissionMode] : []),
     ...(opts.claudeArgs.length ? ["--", ...opts.claudeArgs] : []),
   ];

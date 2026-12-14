@@ -102,6 +102,7 @@ import {
   listMilestones,
   actorHandle,
   commentView,
+  inboxItemView,
   documentVersionView,
   relationView,
   taskView,
@@ -203,33 +204,55 @@ const MCP_DIFF_MAX_LINE_CHARS = MCP_DIFF_MAX_CHARS / 2;
 
 /**
  * The version the MCP server reports. Bumped when tool inputs or outputs change incompatibly:
- * 0.2.0 for the CLI-shaped outputs (ST-107, ST-130).
+ * 0.2.0 for the CLI-shaped outputs (ST-107, ST-130); 0.3.0 for the brief get_inbox (ST-168).
  */
-export const MCP_SERVER_VERSION = "0.2.0";
+export const MCP_SERVER_VERSION = "0.3.0";
+
+/** get_inbox lists this many items unless asked for more: brief, so a page costs little context. */
+const INBOX_PAGE = 20;
+/** read_inbox_items opens at most this many items in one call. */
+const INBOX_READ_MAX = 20;
+/** Counted up to this many in the server instructions ("100+ unread"). */
+const INBOX_COUNT_MAX = 100;
 
 /**
- * The server's instructions (ST-111): the rules of the agent's projects, so a new session has
- * them from its first MCP answer (Claude Code puts them in the system prompt).
+ * The server's instructions, sent once per session (Claude Code puts them in the system prompt):
+ * how to work the inbox and how many items are unread (ST-168), so a plain MCP session needs no
+ * channel; then the rules of the agent's projects (ST-111).
  */
-export function rulesInstructions(
+export function sessionInstructions(
   handle: string,
+  unread: number,
   rules: ProjectRulesDto[],
-): string | undefined {
-  if (rules.length === 0) return undefined;
+): string {
+  const count =
+    unread === 0
+      ? "Your inbox has no unread items."
+      : `Your inbox has ${unread >= INBOX_COUNT_MAX ? `${INBOX_COUNT_MAX}+` : unread} unread item${unread === 1 ? "" : "s"}.`;
   return [
-    `You are @${handle} in Spider Tracker. Your projects have rules for agents. Follow them when you work on these projects' tasks; they win over your general habits (statuses, where to put results, how to name tasks). get_project returns the current rules, and when they change you get an inbox item of kind "rules".`,
-    ...rules.map((r) => {
-      const cut = r.content.length > RULES_INSTRUCTIONS_CHARS;
-      return [
-        "",
-        `## Rules of project ${r.projectKey} (${r.projectName}): "${r.title}" (document ${r.documentId}, version ${r.version})`,
-        "",
-        cut ? r.content.slice(0, RULES_INSTRUCTIONS_CHARS) : r.content,
-        ...(cut
-          ? ["", `[Cut here: read the rest with get_document ${r.documentId}.]`]
-          : []),
-      ].join("\n");
-    }),
+    `You are @${handle} in Spider Tracker. ${count}`,
+    "Your inbox holds mentions, assignments, comments and replies on your tasks, comments on documents and changed project rules. Nothing marks items read for you: list them with get_inbox (brief: who, about what, the start of each comment), open the ones you need in full with read_inbox_items, and mark items read with mark_inbox_read once you have dealt with them (or pass mark_read to read_inbox_items). Check the inbox when you start, between tasks and before you hand off.",
+    ...(rules.length === 0
+      ? []
+      : [
+          "",
+          'Your projects have rules for agents. Follow them when you work on these projects\' tasks; they win over your general habits (statuses, where to put results, how to name tasks). get_project returns the current rules, and when they change you get an inbox item of kind "rules".',
+          ...rules.map((r) => {
+            const cut = r.content.length > RULES_INSTRUCTIONS_CHARS;
+            return [
+              "",
+              `## Rules of project ${r.projectKey} (${r.projectName}): "${r.title}" (document ${r.documentId}, version ${r.version})`,
+              "",
+              cut ? r.content.slice(0, RULES_INSTRUCTIONS_CHARS) : r.content,
+              ...(cut
+                ? [
+                    "",
+                    `[Cut here: read the rest with get_document ${r.documentId}.]`,
+                  ]
+                : []),
+            ].join("\n");
+          }),
+        ]),
   ].join("\n");
 }
 
@@ -249,6 +272,14 @@ async function isInitialize(request: Request): Promise<boolean> {
   }
 }
 
+/** Who MCP requests act as: the key's agent inside its organization. */
+const mcpContext = (key: Key): ActorContext => ({
+  orgId: key.organization.id,
+  actorId: key.actor.id,
+  role: key.actor.role,
+  source: "mcp",
+});
+
 /** Tracker tools for one request, acting as the key's agent inside its organization. */
 function createMcpServer(
   db: Db,
@@ -256,14 +287,9 @@ function createMcpServer(
   realtime: Realtime,
   webOrigin: string,
   github: GithubApp | null,
-  instructions?: string,
+  instructions: string | undefined,
 ) {
-  const ctx: ActorContext = {
-    orgId: key.organization.id,
-    actorId: key.actor.id,
-    role: key.actor.role,
-    source: "mcp",
-  };
+  const ctx = mcpContext(key);
   // Tasks, projects and documents carry their web page's address (ST-115).
   const urls = webUrls(webOrigin, key.organization.slug);
 
@@ -2220,7 +2246,7 @@ function createMcpServer(
     "get_inbox",
     {
       description:
-        'Your notifications: mentions, assignments, comments and replies on your tasks, changed rules of your projects (kind "rules": read them with get_project), and comments on documents (kinds document_mention, document_reply, document_comment: read the thread with list_document_comments, answer with add_document_comment), oldest first. Pass `after` (the last id you saw) for only newer items, and `wait_seconds` to wait for new ones.',
+        "Your notifications, oldest first and brief, so a page costs little context: kind, task or document, who, and for a comment only its start (`preview`) and length (`chars`). Kinds: mention, assigned, comment and reply on your tasks; rules (your project's rules changed: read them with get_project); document_mention, document_reply, document_comment (read the thread with list_document_comments, answer with add_document_comment). Open the items you need in full with read_inbox_items; nothing is marked read until you call mark_inbox_read (or read_inbox_items with mark_read). A full page (`limit`, default 20) may mean there are more: pass `after` = the last id. `wait_seconds` waits for new items.",
       inputSchema: {
         unread_only: z
           .boolean()
@@ -2239,7 +2265,13 @@ function createMcpServer(
           .max(20)
           .optional()
           .describe("Wait up to this long for new items"),
-        limit: z.number().int().min(1).max(100).optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe(`At most this many items (default ${INBOX_PAGE})`),
       },
     },
     ({ unread_only, after, wait_seconds, limit }, extra) =>
@@ -2247,7 +2279,7 @@ function createMcpServer(
         const query = {
           unread: unread_only ?? true,
           after,
-          limit,
+          limit: limit ?? INBOX_PAGE,
           kinds: [...INBOX_KINDS],
         };
         const deadline = Date.now() + (wait_seconds ?? 0) * 1000;
@@ -2279,26 +2311,44 @@ function createMcpServer(
         } finally {
           watch?.close();
         }
-        return items.map((i) => ({
-          id: i.id,
-          kind: i.kind,
-          ...(i.task ? { task: i.task.key, title: i.task.title } : {}),
-          ...(i.document
-            ? {
-                project: i.document.projectKey,
-                [i.kind === "rules" ? "rulesDocument" : "document"]: {
-                  id: i.document.id,
-                  title: i.document.title,
-                  url: urls.document(i.document.id),
-                },
-              }
-            : {}),
-          from: i.from.handle,
-          comment: i.comment
-            ? { id: i.comment.id, body: i.comment.body }
-            : null,
-          createdAt: i.createdAt,
-        }));
+        return items.map((i) => inboxItemView(i, urls.document, "brief"));
+      }),
+  );
+
+  server.registerTool(
+    "read_inbox_items",
+    {
+      description:
+        "Open inbox items in full, by the ids get_inbox listed: the whole comment of each. Pass mark_read to mark them read in the same call; otherwise they stay unread until mark_inbox_read. Ids that aren't yours, or whose task or document is gone, are listed in `missing`.",
+      inputSchema: {
+        ids: z
+          .array(z.number().int().positive())
+          .min(1)
+          .max(INBOX_READ_MAX)
+          .describe(`Inbox item ids, at most ${INBOX_READ_MAX}`),
+        mark_read: z
+          .boolean()
+          .optional()
+          .describe("Also mark these items read (default false)"),
+      },
+    },
+    ({ ids, mark_read }) =>
+      run(async () => {
+        const items = await listInbox(db, ctx, {
+          ids,
+          kinds: [...INBOX_KINDS],
+          limit: ids.length,
+        });
+        const found = new Set(items.map((i) => i.id));
+        const marked =
+          mark_read && found.size > 0
+            ? await markInboxRead(db, ctx, { ids: [...found] })
+            : 0;
+        return {
+          items: items.map((i) => inboxItemView(i, urls.document, "full")),
+          missing: ids.filter((id) => !found.has(id)),
+          ...(mark_read ? { marked } : {}),
+        };
       }),
   );
 
@@ -2306,7 +2356,7 @@ function createMcpServer(
     "mark_inbox_read",
     {
       description:
-        "Mark inbox items read, by ids or everything up to an id (every kind get_inbox returns).",
+        "Mark inbox items read once you have dealt with them: by ids (the ones you choose), or everything up to an id (every kind get_inbox returns). Items you haven't opened stay unread unless you mark them.",
       inputSchema: {
         ids: z.array(z.number().int().positive()).optional(),
         up_to: z.number().int().positive().optional(),
@@ -2409,17 +2459,20 @@ export function mcpRoutes(
   app.post("/", async (c) => {
     const key = c.get("apiKey");
     if (!key) throw new Error("API key middleware didn't run");
-    const instructions = (await isInitialize(c.req.raw))
-      ? rulesInstructions(
-          key.actor.handle,
-          await listProjectRules(db, {
-            orgId: key.organization.id,
-            actorId: key.actor.id,
-            role: key.actor.role,
-            source: "mcp",
-          }),
-        )
-      : undefined;
+    let instructions: string | undefined;
+    if (await isInitialize(c.req.raw)) {
+      const ctx = mcpContext(key);
+      const unread = await listInbox(db, ctx, {
+        unread: true,
+        kinds: [...INBOX_KINDS],
+        limit: INBOX_COUNT_MAX,
+      });
+      instructions = sessionInstructions(
+        key.actor.handle,
+        unread.length,
+        await listProjectRules(db, ctx),
+      );
+    }
     const server = createMcpServer(
       db,
       key,

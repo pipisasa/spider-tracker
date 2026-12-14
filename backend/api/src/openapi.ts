@@ -2911,6 +2911,13 @@ const paths = {
           description:
             "Comma-separated kinds to return (mention, assigned, comment, reply, rules, document_mention, document_comment, document_reply); default: the task kinds (all but rules and document_*)",
         },
+        {
+          name: "ids",
+          in: "query",
+          schema: { type: "string" },
+          description:
+            "Comma-separated item ids: only those items (at most 100), e.g. to open chosen ones in full (ST-168)",
+        },
       ],
       responses: { "200": ok("Inbox items", "InboxList"), ...errors },
     },

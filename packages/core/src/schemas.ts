@@ -517,6 +517,19 @@ export const inboxQuery = z.object({
       z.array(z.enum(INBOX_KINDS)).min(1),
     )
     .default([...TASK_INBOX_KINDS]),
+  /** Only these items (ST-168: open chosen ones in full), as a list or comma-separated. */
+  ids: z
+    .preprocess(
+      (v) =>
+        typeof v === "string"
+          ? v
+              .split(",")
+              .map((id) => id.trim())
+              .filter(Boolean)
+          : v,
+      z.array(z.coerce.number().int().positive()).min(1).max(100),
+    )
+    .optional(),
 });
 
 export const markInboxReadInput = z

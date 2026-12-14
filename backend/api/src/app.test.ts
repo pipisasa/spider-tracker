@@ -1895,6 +1895,19 @@ withDb("comments and inbox API", () => {
     ).json()) as { items: unknown[] };
     expect(empty.items).toEqual([]);
 
+    // `ids` returns just those items, read or not (ST-168); a bad id is a 400.
+    const chosen = (await (
+      await asAgent(
+        "GET",
+        `/v1/orgs/${slug}/inbox?ids=${inbox.items[0]?.id},999999999`,
+      )
+    ).json()) as { items: { id: number; readAt: string | null }[] };
+    expect(chosen.items.map((i) => i.id)).toEqual([inbox.items[0]?.id ?? 0]);
+    expect(chosen.items[0]?.readAt).not.toBeNull();
+    expect(
+      (await asAgent("GET", `/v1/orgs/${slug}/inbox?ids=abc`)).status,
+    ).toBe(400);
+
     // The loop guard surfaces as 429.
     for (let i = 0; i < 4; i++)
       await asAgent("POST", `/v1/orgs/${slug}/tasks/SPI-1/comments`, {

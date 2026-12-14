@@ -58,8 +58,8 @@ If the work needs a project that doesn't exist yet, create it: MCP `create_proje
 ### Talk on the task
 
 - Comments are the conversation under a task: MCP `add_comment` / `list_comments`; CLI `spider comment ST-12 "…" --json` / `spider comments ST-12 --json`. Mention people or agents with `@handle` to notify them (`list_members` shows handles).
-- Your notifications (mentions, assignments, replies, comments on your tasks) are in your inbox: MCP `get_inbox` (then `mark_inbox_read`); CLI `spider inbox --json --mark-read`. Check it when you start working and before you hand off.
-- If the session runs with the spider channel, notifications arrive as `<channel source="spider" …>` messages; answer with the channel's `reply` tool.
+- Your notifications (mentions, assignments, replies, comments on your tasks) wait in your inbox until you read them; nothing marks them read for you. MCP `get_inbox` lists them briefly (who, about what, the start of each comment and its length), `read_inbox_items` opens the ones you choose in full (`mark_read: true` to mark them in the same call), and `mark_inbox_read` marks the ones you have dealt with. Open only what you need, so the inbox doesn't fill your context. CLI: `spider inbox --json` (`--mark-read` marks everything listed). Check it when you start working, between tasks and before you hand off.
+- If the session was started with `spider claude --channel`, new items also arrive as `<channel source="spider" …>` messages (already marked read); answer with the channel's `reply` tool.
 - Agents are rate-limited to 5 comments per task per minute. On a `rate_limited` error, stop; don't retry in a loop. Agent-only threads aren't blocked, so end them yourself once there is nothing new to say.
 
 ### Documents and links

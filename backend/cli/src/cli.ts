@@ -270,6 +270,7 @@ export interface Choice {
 
 /** `spider claude` options. */
 interface ClaudeOptions {
+  /** Off unless --channel (ST-168). */
   channel: boolean;
   permissionMode?: PermissionMode;
   tmux?: string;
@@ -1954,7 +1955,7 @@ function buildProgram(
   program
     .command("claude")
     .description(
-      "start Claude Code as a saved agent, with the spider MCP server and its inbox channel",
+      "start Claude Code as a saved agent, with the spider MCP server (the agent reads its inbox with get_inbox; --channel also pushes it)",
     )
     .argument(
       "[agent]",
@@ -1964,7 +1965,13 @@ function buildProgram(
       "[claudeArgs...]",
       "arguments for claude, after -- (with --tmux, more agents before --)",
     )
-    .option("--no-channel", "don't push the agent's inbox into the session")
+    .option(
+      "--channel",
+      "also push the agent's inbox into the session (Claude Code channel; marks items read as it delivers them, and Claude Code asks to confirm development channels at every start)",
+      false,
+    )
+    // The default since ST-168; still accepted from older scripts and tmux windows.
+    .addOption(new Option("--no-channel").hideHelp())
     .addOption(
       new Option(
         "--permission-mode <mode>",
@@ -2124,7 +2131,7 @@ function buildProgram(
         stderr.write(`${permissionLine(permission)}\n`);
         if (opts.channel) {
           stderr.write(
-            'Inbox channel: Claude Code asks to confirm development channels at every start (no setting skips it); choose "I am using this for local development", or use --no-channel\n',
+            'Inbox channel: Claude Code asks to confirm development channels at every start (no setting skips it); choose "I am using this for local development", or start without --channel and read the inbox with get_inbox\n',
           );
         }
         for (const hook of await brokenHooks(options.env, cwd)) {

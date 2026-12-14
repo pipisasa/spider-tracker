@@ -1206,7 +1206,7 @@ describe("saved agents", () => {
     const self = ["/usr/local/bin/bun", "/repo/backend/cli/src/index.ts"];
     try {
       const started = await cli(
-        ["claude", "reviewer", "--", "--model", "opus"],
+        ["claude", "reviewer", "--channel", "--", "--model", "opus"],
         {
           env: { ...env, SPIDER_TOKEN: "spt_env" },
           spawn,
@@ -1257,8 +1257,8 @@ describe("saved agents", () => {
       expect(first?.config).not.toContain("spt_");
       expect(existsSync(first?.configPath ?? "")).toBe(false);
 
-      // No agent and no picker: the default; --no-channel leaves the channel out.
-      await cli(["claude", "--no-channel"], { env, spawn, self });
+      // No agent and no picker: the default; without --channel there is none (ST-168).
+      await cli(["claude"], { env, spawn, self });
       expect(launched[1]?.argv.slice(-2)).toEqual([
         "--mcp-config",
         launched[1]?.configPath ?? "",
