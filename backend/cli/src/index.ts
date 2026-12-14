@@ -139,6 +139,13 @@ process.exitCode = await run(process.argv.slice(2), {
         replaceBinary(version, (input, init) => fetch(input, init), {
           warn: (message) =>
             process.stderr.write(`spider update: warning: ${message}\n`),
+          // Progress only for a person at a terminal, never in piped output.
+          onProgress: process.stderr.isTTY
+            ? (received, total) =>
+                process.stderr.write(
+                  `\rDownloading spider… ${(received / 1e6).toFixed(1)}${total ? ` / ${(total / 1e6).toFixed(1)}` : ""} MB${total && received >= total ? "\n" : ""}`,
+                )
+            : undefined,
         })
     : undefined,
 });
