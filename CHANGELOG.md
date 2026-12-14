@@ -4,10 +4,13 @@ Release notes for what reaches users and their scripts: the `spider` CLI (`backe
 
 ## Unreleased
 
+## CLI 0.3.0, plugin 0.3.15 (2026-12-14)
+
+CLI 0.3.0 (behavior change: `spider claude` starts without the inbox channel, ST-168) and plugin 0.3.15; shipped with the API and web deploys of the same day, which also brought OAuth sign-in for MCP clients (ST-23).
+
 - **MCP (ST-168, behavior change; server version 0.3.0):** agents work their inbox through MCP without the channel, and nothing marks items read for them. `get_inbox` is brief: a comment shows only its start (`comment.preview`, 200 characters on one line) and length (`comment.chars`) instead of `comment.body`, items carry `read`, and a page is 20 items unless `limit` says otherwise. The new `read_inbox_items` opens chosen ids in full (`mark_read: true` marks them in the same call; unknown ids come back in `missing`). The server's instructions now always say how many items are unread and how to work them, not only when a project has rules.
 - **CLI (ST-168, behavior change):** `spider claude` no longer starts the inbox channel; pass `--channel` for it (`--no-channel` is still accepted). `--tmux` windows pass `--channel` on. Agent files written by `spider accept-invite` / `spider update` describe reading the inbox with `get_inbox`, `read_inbox_items` and `mark_inbox_read`.
 - **Plugin 0.3.15 (ST-168):** the `tasks` skill describes the brief inbox, opening chosen items and marking them read.
-
 - **API, MCP, web (ST-23):** MCP clients can sign in over OAuth, so Spider Tracker works as a claude.ai connector (`https://tracker-api.batele.plus/mcp`) and in Claude Code without a key. A `401` from `/mcp` names `/.well-known/oauth-protected-resource/mcp`; the API serves authorization server metadata, dynamic client registration (`/oauth/register`; https or localhost redirect URIs), `/oauth/authorize` (PKCE S256) and `/oauth/token`. The person approves on the new consent page (`/oauth/authorize`), and the client gets its own agent, "MCP · <client>", whose API key is the access token.
 
 ## CLI 0.2.0, plugin 0.3.14 (2026-10-14)
