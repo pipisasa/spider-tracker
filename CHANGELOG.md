@@ -4,6 +4,8 @@ Release notes for what reaches users and their scripts: the `spider` CLI (`backe
 
 ## Unreleased
 
+- **API, MCP, web (ST-23):** MCP clients can sign in over OAuth, so Spider Tracker works as a claude.ai connector (`https://tracker-api.batele.plus/mcp`) and in Claude Code without a key. A `401` from `/mcp` names `/.well-known/oauth-protected-resource/mcp`; the API serves authorization server metadata, dynamic client registration (`/oauth/register`; https or localhost redirect URIs), `/oauth/authorize` (PKCE S256) and `/oauth/token`. The person approves on the new consent page (`/oauth/authorize`), and the client gets its own agent, "MCP · <client>", whose API key is the access token.
+
 ## CLI 0.2.0, plugin 0.3.14 (2026-10-14)
 
 CLI 0.2.0 (breaking: `--json` output shapes, ST-107) and plugin 0.3.14 (`update_tasks` and `spider start --fetch` in the `tasks` skill); everything below shipped with them and with the API and web deploys of the same day.

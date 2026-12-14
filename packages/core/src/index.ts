@@ -11,6 +11,8 @@ export * from "./validate";
 export * from "./agents";
 export * from "./statuses";
 export * from "./devices";
+export * from "./client-agents";
+export * from "./oauth";
 export * from "./comments";
 export * from "./inbox";
 export * from "./events";

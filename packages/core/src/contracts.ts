@@ -720,6 +720,39 @@ export interface DeviceTokenResponse {
   organization: OrganizationDto;
 }
 
+/** POST /oauth/register (RFC 7591 §3.2.1): a public client, so no secret. */
+export interface OAuthClientRegistrationResponse {
+  client_id: string;
+  client_id_issued_at: number;
+  client_name: string;
+  redirect_uris: string[];
+  grant_types: ["authorization_code"];
+  response_types: ["code"];
+  token_endpoint_auth_method: "none";
+}
+
+/** An MCP client asking to connect, as shown on the consent page. */
+export interface OAuthRequestDto {
+  id: string;
+  clientName: string;
+  /** Where the browser returns: the redirect URI's origin, for the person to check. */
+  redirectOrigin: string;
+  status: "pending" | "approved" | "denied" | "consumed";
+  expiresAt: string;
+}
+
+/** After approving or denying on the consent page: where to send the browser. */
+export interface OAuthDecisionResponse {
+  redirectTo: string;
+}
+
+/** POST /oauth/token: the connected client's agent API key. */
+export interface OAuthTokenResponse {
+  access_token: string;
+  token_type: "Bearer";
+  scope: string;
+}
+
 export interface CommentDto {
   id: string;
   taskKey: string;

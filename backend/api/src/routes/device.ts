@@ -13,19 +13,7 @@ import { Hono, type Context } from "hono";
 import { toActorDto } from "../dto";
 import type { Env } from "../env";
 import type { AppEnv } from "../types";
-
-/** RFC 8628 clients may send JSON or form-encoded bodies. */
-async function readBody(c: Context): Promise<Record<string, unknown>> {
-  const type = c.req.header("Content-Type") ?? "";
-  if (type.includes("application/x-www-form-urlencoded"))
-    return Object.fromEntries(new URLSearchParams(await c.req.text()));
-  return (
-    ((await c.req.json().catch(() => null)) as Record<
-      string,
-      unknown
-    > | null) ?? {}
-  );
-}
+import { readFormOrJson } from "./form-body";
 
 /** Public device endpoints used by `spider login` (POST /device/code, POST /device/token). */
 export function deviceRoutes(db: Db, env: Env) {
@@ -34,7 +22,7 @@ export function deviceRoutes(db: Db, env: Env) {
   app.post("/code", async (c) => {
     const { deviceCode, userCode } = await startDeviceAuthorization(
       db,
-      await readBody(c),
+      await readFormOrJson(c),
     );
     const verification = `${env.WEB_ORIGIN}/device`;
     const body: DeviceCodeResponse = {
@@ -49,7 +37,7 @@ export function deviceRoutes(db: Db, env: Env) {
   });
 
   app.post("/token", async (c) => {
-    const deviceCode = (await readBody(c)).device_code;
+    const deviceCode = (await readFormOrJson(c)).device_code;
     if (typeof deviceCode !== "string")
       return c.json({ error: "invalid_request" }, 400);
     const result = await pollDeviceToken(db, deviceCode);

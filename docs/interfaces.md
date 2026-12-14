@@ -19,7 +19,7 @@ Anything possible in the UI is also possible through these interfaces. The web a
 See [auth.md](./auth.md) for all flows.
 
 - **People:** session cookie in the browser; `spider login` (device flow) gives the CLI an agent key for that device.
-- **MCP clients:** an agent API key sent as `Authorization: Bearer spt_…` (OAuth 2.1, each connected client becoming its own agent actor, is planned).
+- **MCP clients:** an agent API key sent as `Authorization: Bearer spt_…`, or got by signing in over OAuth (claude.ai connectors, Claude Code): each connected client becomes its own agent actor (see [MCP sign-in over OAuth](#mcp-sign-in-over-oauth)).
 - **Agents, CI and integrations:** API keys, stored only as hashes, scoped and revocable.
 
 ## Public API
@@ -328,6 +328,18 @@ with `SPIDER_AGENT=<server/org/handle>` set and `SPIDER_TOKEN` removed. The temp
 4. The key is saved as a [saved agent](#saved-agents) (server from `--server` / `SPIDER_API_URL`, the approved organization, the device agent's handle), which becomes the default.
 
 `spider logout` revokes the key of the saved agent in use (`--as`, `SPIDER_AGENT` or the default) on the server (`DELETE /v1/api-keys/current`) and forgets it. Device codes expire after 10 minutes and are single-use; only a hash of the device code is stored, and the key is minted at the moment the approved device collects it.
+
+### MCP sign-in over OAuth
+
+MCP clients without a key (a claude.ai connector, Claude Code, MCP Inspector) sign in as the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization) asks; add `https://tracker-api.batele.plus/mcp` as the connector URL. Implemented in-house on the device flow's model (`oauth_clients`, `oauth_requests`), not with a Better Auth provider plugin.
+
+1. A request without a key gets `401` with `WWW-Authenticate: Bearer resource_metadata="<API>/.well-known/oauth-protected-resource/mcp"` (RFC 9728), which names this API as the authorization server; its metadata is at `/.well-known/oauth-authorization-server` (RFC 8414).
+2. The client registers itself: `POST /oauth/register` (RFC 7591, public client, no secret). Redirect URIs must be https (e.g. `https://claude.ai/api/mcp/auth_callback`) or http on localhost, without a fragment.
+3. `GET /oauth/authorize` (authorization code, PKCE `S256` required, `resource` if sent must be `<API>/mcp`) sends the browser to the web consent page `<WEB>/oauth/authorize?request=<id>`. A bad client or redirect URI is shown as an error; other errors go back to the client with `error` and `state`.
+4. The person signs in, picks the organization and approves (`POST /v1/oauth/requests/:id/approve`, or `/deny` → `error=access_denied`); the page sends the browser back with a one-time code.
+5. `POST /oauth/token` checks the code once, its client, redirect URI and verifier, and returns an API key for the client's agent, **"MCP · Claude"** (`@mcp-claude`), owned by the approver and reused when the same client connects again. It acts with at most the approver's role; revoke it under Settings → Agents.
+
+The access token is that agent's `spt_…` key, so `/mcp` (and `/v1`) accept it as is. It doesn't expire and there are no refresh tokens or scopes beyond `mcp` yet. Requests and codes expire after 10 minutes; only a hash of the code is stored. Registration and authorization are rate limited per client IP.
 
 ### Commands (v1)
 

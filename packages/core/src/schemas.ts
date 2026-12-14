@@ -431,6 +431,12 @@ export const deviceCodeInput = z.object({
   client_name: z.string().trim().min(1).max(60).default("CLI"),
 });
 
+/** Dynamic client registration (RFC 7591); unknown metadata is ignored. */
+export const oauthClientRegistrationInput = z.object({
+  redirect_uris: z.array(z.string().max(2000)).min(1).max(10),
+  client_name: z.string().trim().min(1).max(60).default("MCP client"),
+});
+
 export const createCommentInput = z.object({
   body: z
     .string()
