@@ -15,7 +15,7 @@ import {
   StatusSelect,
 } from "@/components/task-fields";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   afterSave,
   descriptionToSave,
@@ -535,15 +535,25 @@ function TaskText({
 
   return (
     <>
-      <Input
+      {/* A one-line field that wraps and grows, so a long title never scrolls sideways. */}
+      <Textarea
         aria-label="Title"
-        className="h-auto border-none px-0 text-2xl font-semibold shadow-none focus-visible:ring-0 md:text-2xl"
+        rows={1}
+        className="min-h-0 resize-none border-none px-0 py-1 text-2xl font-semibold shadow-none focus-visible:ring-0 md:text-2xl"
         value={title}
         readOnly={!canEdit}
-        onChange={(e) => setTitle(e.target.value)}
+        // Titles are one line: pasted line breaks become spaces.
+        onChange={(e) =>
+          setTitle(e.target.value.replace(/\s*[\r\n]+\s*/g, " "))
+        }
         onBlur={saveTitle}
         onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Enter") {
+            e.preventDefault();
+            // Enter that confirms an IME candidate must not save the title.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.currentTarget.blur();
+          }
           if (e.key === "Escape") {
             setTitle(task.title);
             e.currentTarget.blur();

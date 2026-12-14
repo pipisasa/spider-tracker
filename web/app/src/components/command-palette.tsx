@@ -196,9 +196,9 @@ export function CommandPalette({ me }: { me: MeResponse }) {
         setHelpOpen(true);
         return true;
       case "edit-title": {
-        const input = document.querySelector<HTMLInputElement>(
-          'input[aria-label="Title"]',
-        );
+        const input = document.querySelector<
+          HTMLInputElement | HTMLTextAreaElement
+        >('input[aria-label="Title"], textarea[aria-label="Title"]');
         if (!input || input.readOnly) return false;
         input.focus();
         input.select();
