@@ -107,13 +107,13 @@ const sender = aliasedTable(actors, "sender");
 /** The task a task document belongs to (ST-134): deleted, it hides the document. */
 const documentTask = aliasedTable(tasks, "document_task");
 
-/** The acting actor's inbox, oldest first; `after` returns only newer items (a cursor). */
+/** The acting actor's inbox, oldest first; `after` returns only newer items (a cursor), `ids` only those items. */
 export async function listInbox(
   db: Db,
   ctx: ActorContext,
   query: unknown = {},
 ): Promise<InboxItemDto[]> {
-  const { after, unread, limit, kinds } = parseInput(inboxQuery, query);
+  const { after, unread, limit, kinds, ids } = parseInput(inboxQuery, query);
   const scope = await projectScope(db, ctx);
   const rows = await db
     .select({
@@ -182,6 +182,7 @@ export async function listInbox(
             )
           : undefined,
         after !== undefined ? gt(inboxItems.id, after) : undefined,
+        ids ? inArray(inboxItems.id, ids) : undefined,
         unread ? isNull(inboxItems.readAt) : undefined,
       ),
     )

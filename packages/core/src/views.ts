@@ -12,6 +12,7 @@ import type {
   DocumentDto,
   DocumentSummaryDto,
   DocumentVersionDto,
+  InboxItemDto,
   MilestoneDto,
   ProjectDto,
   ProjectRulesDto,
@@ -234,3 +235,55 @@ export const milestoneView = (
   tasks: milestone.tasks,
   releases: milestone.releases,
 });
+
+/** How much of a comment the inbox list shows (ST-168): enough to decide whether to open it. */
+export const INBOX_PREVIEW_CHARS = 200;
+
+/** The start of a comment on one line, cut at INBOX_PREVIEW_CHARS characters with "…". */
+export function commentPreview(body: string): string {
+  const line = body.replace(/\s+/g, " ").trim();
+  const chars = [...line];
+  return chars.length > INBOX_PREVIEW_CHARS
+    ? `${chars.slice(0, INBOX_PREVIEW_CHARS).join("").trimEnd()}…`
+    : line;
+}
+
+/**
+ * An inbox item as MCP prints it (ST-168). `brief` (get_inbox) gives the comment's start and
+ * length, so an agent can choose what to open without filling its context; `full`
+ * (read_inbox_items) gives the whole comment.
+ */
+export function inboxItemView(
+  item: InboxItemDto,
+  documentUrl: (id: string) => string,
+  detail: "brief" | "full",
+) {
+  const comment = item.comment
+    ? detail === "full"
+      ? { id: item.comment.id, body: item.comment.body }
+      : {
+          id: item.comment.id,
+          preview: commentPreview(item.comment.body),
+          chars: [...item.comment.body].length,
+        }
+    : null;
+  return {
+    id: item.id,
+    kind: item.kind,
+    ...(item.task ? { task: item.task.key, title: item.task.title } : {}),
+    ...(item.document
+      ? {
+          project: item.document.projectKey,
+          [item.kind === "rules" ? "rulesDocument" : "document"]: {
+            id: item.document.id,
+            title: item.document.title,
+            url: documentUrl(item.document.id),
+          },
+        }
+      : {}),
+    from: item.from.handle,
+    comment,
+    read: item.readAt !== null,
+    createdAt: item.createdAt,
+  };
+}

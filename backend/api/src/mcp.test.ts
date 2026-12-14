@@ -5,6 +5,7 @@ import type { ActorContext, ProjectDetailDto } from "@repo/core";
 import {
   MIN_CLI_VERSION,
   addComment,
+  INBOX_PREVIEW_CHARS,
   addDocumentComment,
   createAgent,
   createApiKey,
@@ -199,6 +200,7 @@ withDb("MCP server", () => {
         "list_document_comments",
         "resolve_document_comment",
         "mark_inbox_read",
+        "read_inbox_items",
         "get_project",
         "get_task",
         "list_members",
@@ -1199,6 +1201,90 @@ withDb("MCP server", () => {
     expect(JSON.parse((await call(client, "get_inbox", {})).text)).toEqual([]);
   });
 
+  test("inbox without a channel (ST-168): brief list, open chosen items, mark only those read", async () => {
+    const owner = ownerCtxs[0];
+    if (!owner) throw new Error("no owner");
+    await call(client, "mark_inbox_read", { up_to: 1_000_000_000 });
+    // Comments are stored trimmed.
+    const long =
+      `@claude-code ${"please look at the migration order ".repeat(20)}`.trim();
+    await addComment(db, owner, "SPI-1", { body: long });
+    await addComment(db, owner, "SPI-1", {
+      body: "@claude-code\n\nand the\ttests",
+    });
+
+    // A new session is told how many items are unread and how to work them.
+    const fresh = await connect(secrets[0] ?? "");
+    try {
+      const instructions = fresh.getInstructions() ?? "";
+      expect(instructions).toContain("Your inbox has 2 unread items.");
+      expect(instructions).toContain("Nothing marks items read for you");
+    } finally {
+      await fresh.close();
+    }
+
+    const brief = JSON.parse((await call(client, "get_inbox", {})).text) as {
+      id: number;
+      kind: string;
+      read: boolean;
+      comment: { id: string; preview: string; chars: number; body?: string };
+    }[];
+    expect(brief.map((i) => i.kind)).toEqual(["mention", "mention"]);
+    const [first, second] = brief;
+    if (!first || !second) throw new Error("expected two items");
+    expect(first.comment.body).toBeUndefined();
+    expect(first.comment.chars).toBe([...long].length);
+    expect(first.comment.preview.endsWith("…")).toBe(true);
+    const shown = first.comment.preview.slice(0, -1);
+    expect(long.startsWith(shown)).toBe(true);
+    expect([...shown].length).toBeLessThanOrEqual(INBOX_PREVIEW_CHARS);
+    expect(second.comment.preview).toBe("@claude-code and the tests");
+    expect(first.read).toBe(false);
+
+    // Opening an item gives the whole comment and leaves it unread.
+    const opened = (
+      await call(client, "read_inbox_items", { ids: [first.id, 999_999_999] })
+    ).json() as {
+      items: { id: number; comment: { body: string }; read: boolean }[];
+      missing: number[];
+      marked?: number;
+    };
+    expect(opened.items).toHaveLength(1);
+    expect(opened.items[0]?.comment.body).toBe(long);
+    expect(opened.missing).toEqual([999_999_999]);
+    expect(opened.marked).toBeUndefined();
+    expect(
+      (JSON.parse((await call(client, "get_inbox", {})).text) as unknown[])
+        .length,
+    ).toBe(2);
+
+    // Marking the chosen one read leaves the other one waiting.
+    const marked = (
+      await call(client, "read_inbox_items", {
+        ids: [first.id],
+        mark_read: true,
+      })
+    ).json() as { marked: number };
+    expect(marked.marked).toBe(1);
+    expect(
+      (
+        JSON.parse((await call(client, "get_inbox", {})).text) as {
+          id: number;
+        }[]
+      ).map((i) => i.id),
+    ).toEqual([second.id]);
+
+    // Another agent can't open this agent's items.
+    expect(
+      (
+        (
+          await call(otherClient, "read_inbox_items", { ids: [second.id] })
+        ).json() as { missing: number[] }
+      ).missing,
+    ).toEqual([second.id]);
+    await call(client, "mark_inbox_read", { ids: [second.id] });
+  });
+
   test("document comments (ST-118): the agent reviews a fragment, the author is notified, replies reach the agent", async () => {
     const owner = ownerCtxs[0];
     if (!owner) throw new Error("no owner");
@@ -1253,7 +1339,7 @@ withDb("MCP server", () => {
         title: "Review me",
         url: expect.stringContaining(doc.id),
       },
-      comment: { body: "@claude-code what order then?" },
+      comment: { preview: "@claude-code what order then?", chars: 29 },
     });
 
     const resolved = await call(client, "resolve_document_comment", {
@@ -1578,8 +1664,9 @@ withDb("MCP server", () => {
     } finally {
       await fresh.close();
     }
-    // Without rules there are no instructions.
-    expect(client.getInstructions()).toBeUndefined();
+    // Without rules the instructions only explain the inbox.
+    expect(client.getInstructions()).toContain("read_inbox_items");
+    expect(client.getInstructions()).not.toContain("Rules of project");
 
     // ProjectRulesDto with the document's url, as `spider project view --json` (ST-107).
     const rules = {

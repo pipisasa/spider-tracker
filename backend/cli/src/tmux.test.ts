@@ -196,7 +196,8 @@ describe("spider claude --tmux", () => {
     expect(first.stdout).toContain(
       "Started 3 of 3. Attach: tmux attach -t ant-agents",
     );
-    expect(first.stderr).toContain("development-channels dialog");
+    // No channel by default (ST-168), so no development-channels dialog to warn about.
+    expect(first.stderr).not.toContain("development-channels dialog");
 
     // Rerun: every window exists, nothing opens.
     const before = calls.length;
@@ -239,7 +240,7 @@ describe("spider claude --tmux", () => {
         "st-dev",
         "--tmux",
         "team",
-        "--no-channel",
+        "--channel",
         "--permission-mode",
         "acceptEdits",
         "--",
@@ -253,13 +254,13 @@ describe("spider claude --tmux", () => {
     const windows = calls.filter((c) => c[0] === "new-window");
     expect(windows).toHaveLength(2);
     expect(windows[0]?.at(-1)).toBe(
-      `/usr/local/bin/spider claude prod/acme/st-dev --no-channel --permission-mode acceptEdits -- --append-system-prompt 'it'\\''s me'`,
+      `/usr/local/bin/spider claude prod/acme/st-dev --channel --permission-mode acceptEdits -- --append-system-prompt 'it'\\''s me'`,
     );
     expect(result.stdout).toContain(
       "skip   ant-owner  already running (window exists)",
     );
     expect(result.stdout).toContain("Started 2 of 3, 1 already running.");
-    expect(result.stderr).not.toContain("development-channels");
+    expect(result.stderr).toContain("development-channels dialog");
   });
 
   test("a list of agents without --: the other agents never reach claude", async () => {
