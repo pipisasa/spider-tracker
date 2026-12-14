@@ -17,6 +17,83 @@ export interface ReplaceBinaryOptions {
   arch?: string;
   /** Called for a non-fatal problem (a release without SHA256SUMS). */
   warn?: (message: string) => void;
+  /** How long to wait for the connection and response headers (default 30 s). */
+  connectTimeoutMs?: number;
+  /** Abort a body download when no bytes arrive for this long (default 30 s). */
+  idleTimeoutMs?: number;
+  /** Called after each chunk of the binary with bytes received and the total (if known). */
+  onProgress?: (received: number, total: number | undefined) => void;
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+/**
+ * Fetches `url` and reads the whole body. The timeout covers only connecting and the headers;
+ * after that the download is aborted only when no bytes arrive for `idleMs`, so a slow but
+ * steady link never fails however long the body takes.
+ */
+async function download(
+  fetch: FetchLike,
+  url: string,
+  timeouts: { connectMs: number; idleMs: number },
+  onProgress?: (received: number, total: number | undefined) => void,
+): Promise<{ res: Response; bytes: Uint8Array }> {
+  const controller = new AbortController();
+  let timer = setTimeout(
+    () =>
+      controller.abort(
+        new Error(
+          `Timed out connecting to ${url} (no response in ${timeouts.connectMs} ms)`,
+        ),
+      ),
+    timeouts.connectMs,
+  );
+  try {
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok || !res.body) {
+      return { res, bytes: new Uint8Array() };
+    }
+    const total = Number(res.headers.get("content-length")) || undefined;
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    const aborted = new Promise<never>((_, reject) =>
+      controller.signal.addEventListener(
+        "abort",
+        () => reject(controller.signal.reason),
+        { once: true },
+      ),
+    );
+    for (;;) {
+      const stalled = new Error(
+        `Download stalled: no data from ${url} for ${timeouts.idleMs} ms`,
+      );
+      timer = setTimeout(() => controller.abort(stalled), timeouts.idleMs);
+      const chunk = await Promise.race([reader.read(), aborted]);
+      clearTimeout(timer);
+      if (chunk.done) break;
+      chunks.push(chunk.value);
+      received += chunk.value.byteLength;
+      onProgress?.(received, total);
+    }
+    const bytes = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { res, bytes };
+  } catch (error) {
+    if (controller.signal.aborted && controller.signal.reason instanceof Error)
+      throw controller.signal.reason;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The sha256 SHA256SUMS lists for `asset` (`<hex>  <name>` or `<hex> *<name>` lines). */
@@ -47,20 +124,27 @@ export async function replaceBinary(
   const url = binaryUrl(version, options.platform, options.arch);
   const asset = basename(url);
   const sumsUrl = `${dirname(url)}/SHA256SUMS`;
-  const get = (from: string) =>
-    fetch(from, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(120_000),
-    });
+  const timeouts = {
+    connectMs: options.connectTimeoutMs ?? DEFAULT_TIMEOUT_MS,
+    idleMs: options.idleTimeoutMs ?? DEFAULT_TIMEOUT_MS,
+  };
   try {
-    const res = await get(url);
+    const { res, bytes } = await download(
+      fetch,
+      url,
+      timeouts,
+      options.onProgress,
+    );
     if (!res.ok)
       throw new Error(`Download failed: ${url} (HTTP ${res.status})`);
-    const bytes = await res.arrayBuffer();
 
     // Releases before cli-v0.1.3 have no SHA256SUMS; from 0.1.3 on a missing file means a broken
     // or tampered release, so it is an error.
-    const sumsRes = await get(sumsUrl);
+    const { res: sumsRes, bytes: sumsBytes } = await download(
+      fetch,
+      sumsUrl,
+      timeouts,
+    );
     if (
       sumsRes.status === 404 &&
       compareVersions(version, FIRST_VERSION_WITH_SUMS) >= 0
@@ -74,7 +158,7 @@ export async function replaceBinary(
     } else {
       if (!sumsRes.ok)
         throw new Error(`Download failed: ${sumsUrl} (HTTP ${sumsRes.status})`);
-      const expected = checksumOf(await sumsRes.text(), asset);
+      const expected = checksumOf(new TextDecoder().decode(sumsBytes), asset);
       if (!expected) throw new Error(`${asset} is not listed in ${sumsUrl}`);
       const actual = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
       if (actual !== expected)

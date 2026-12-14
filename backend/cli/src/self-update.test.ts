@@ -147,3 +147,83 @@ test("a binary that reports another version is not installed", async () => {
   expect(readFileSync(target, "utf8")).toBe(OLD_BINARY);
   expect(readdirSync(dir)).toEqual(["spider"]);
 });
+
+const PAD = "# padding\n";
+
+/**
+ * A fetch serving the binary as `chunks` chunks `gapMs` apart (NEW_BINARY, then comment padding),
+ * then closing, or hanging forever when `stall` is set. Returns the full body for checksums.
+ */
+function trickle(chunks: number, gapMs: number, stall = false) {
+  const full = NEW_BINARY + PAD.repeat(chunks - 1);
+  const fetch = async (input: string, init?: RequestInit) => {
+    if (input !== URL)
+      return new Response(`${sha256(full)}  spider-linux-x64\n`);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, gapMs));
+        if (init?.signal?.aborted) return;
+        if (sent < chunks) {
+          controller.enqueue(
+            new TextEncoder().encode(sent === 0 ? NEW_BINARY : PAD),
+          );
+          sent++;
+        } else if (!stall) controller.close();
+      },
+    });
+    return new Response(body);
+  };
+  return { fetch, full };
+}
+
+test("a slow but steady download longer than the idle timeout in total succeeds", async () => {
+  const { target } = installed();
+  const { fetch, full } = trickle(12, 20);
+  const progress: number[] = [];
+  const started = Date.now();
+  await replaceBinary(VERSION, fetch, {
+    target,
+    platform: "linux",
+    arch: "x64",
+    connectTimeoutMs: 100,
+    idleTimeoutMs: 100,
+    onProgress: (received) => progress.push(received),
+  });
+  expect(Date.now() - started).toBeGreaterThan(200);
+  expect(progress.at(-1)).toBe(full.length);
+  expect(readFileSync(target, "utf8")).toBe(full);
+});
+
+test("a stalled download fails with a clear message and leaves the binary alone", async () => {
+  const { dir, target } = installed();
+  const { fetch } = trickle(2, 10, true);
+  await expect(
+    replaceBinary(VERSION, fetch, {
+      target,
+      platform: "linux",
+      arch: "x64",
+      idleTimeoutMs: 80,
+    }),
+  ).rejects.toThrow(/Download stalled: no data from .* for 80 ms/);
+  expect(readFileSync(target, "utf8")).toBe(OLD_BINARY);
+  expect(readdirSync(dir)).toEqual(["spider"]);
+});
+
+test("a server that never answers fails with a connect timeout", async () => {
+  const { target } = installed();
+  const hang = (_input: string, init?: RequestInit) =>
+    new Promise<Response>((_, reject) =>
+      init?.signal?.addEventListener("abort", () =>
+        reject(init.signal?.reason),
+      ),
+    );
+  await expect(
+    replaceBinary(VERSION, hang, {
+      target,
+      platform: "linux",
+      arch: "x64",
+      connectTimeoutMs: 50,
+    }),
+  ).rejects.toThrow(/Timed out connecting to .* \(no response in 50 ms\)/);
+});
