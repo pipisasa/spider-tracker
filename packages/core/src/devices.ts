@@ -1,10 +1,12 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import type { Db } from "@repo/db";
 import { schema } from "@repo/db";
-import { and, eq, isNull, like, lt } from "drizzle-orm";
-import { assertRole, resolveMembership, type ActorContext } from "./access";
-import { issueApiKey } from "./agents";
-import { recordActivity } from "./activity";
+import { and, eq, lt } from "drizzle-orm";
+import {
+  connectClientAgent,
+  loadClientApproval,
+  resolveClientApprover,
+} from "./client-agents";
 import type { DeviceRequestDto } from "./contracts";
 import { DomainError } from "./errors";
 import { handleFrom } from "./handles";
@@ -13,7 +15,7 @@ import { parseInput } from "./validate";
 
 // OAuth 2.0 device authorization grant (RFC 8628) behind `spider login`.
 
-const { actors, agents, deviceCodes, organizations } = schema;
+const { deviceCodes } = schema;
 
 export const DEVICE_CODE_TTL_SECONDS = 600;
 export const DEVICE_POLL_INTERVAL_SECONDS = 5;
@@ -120,22 +122,11 @@ export async function decideDevice(
       .where(pending)
       .returning({ id: deviceCodes.id });
   } else {
-    const { organization, actor } = await resolveMembership(
+    // The device becomes an agent; guests can't create agents.
+    const { organization, actor } = await resolveClientApprover(
       db,
       userId,
       decision.orgSlug,
-    );
-    if (actor.type !== "human")
-      throw new DomainError("forbidden", "Only people can approve devices");
-    // The device becomes an agent; guests can't create agents.
-    assertRole(
-      {
-        orgId: organization.id,
-        actorId: actor.id,
-        role: actor.role,
-        source: "api",
-      },
-      ["owner", "admin", "member"],
       "connect devices",
     );
     updated = await db
@@ -160,10 +151,10 @@ export type DevicePollResult =
   | {
       status: "approved";
       secret: string;
-      actor: typeof actors.$inferSelect;
+      actor: typeof schema.actors.$inferSelect;
       /** The approver, who owns the device's agent. */
       ownerId: string;
-      organization: typeof organizations.$inferSelect;
+      organization: typeof schema.organizations.$inferSelect;
     };
 
 /**
@@ -199,93 +190,24 @@ export async function pollDeviceToken(
     if (row.status === "pending") return { status: "authorization_pending" };
     if (!row.orgId || !row.decidedBy) return { status: "invalid_grant" };
 
-    const [approver] = await tx
-      .select()
-      .from(actors)
-      .where(eq(actors.id, row.decidedBy))
-      .limit(1);
-    const [organization] = await tx
-      .select()
-      .from(organizations)
-      .where(eq(organizations.id, row.orgId))
-      .limit(1);
-    if (!approver || !organization) return { status: "invalid_grant" };
-    // The approver may have been deactivated or demoted to guest since approving.
-    if (approver.deactivatedAt || approver.role === "guest")
-      return { status: "access_denied" };
+    const approval = await loadClientApproval(tx, row.orgId, row.decidedBy);
+    if (approval.status !== "ok")
+      return {
+        status:
+          approval.status === "denied" ? "access_denied" : "invalid_grant",
+      };
+    const { approver, organization } = approval;
 
-    // The device acts for the approver, who can create agents (guests can't approve).
-    const ctx: ActorContext = {
-      orgId: organization.id,
-      actorId: approver.id,
-      role: approver.role,
+    // The device acts for the approver; the same device name reuses its agent.
+    const { agent, secret } = await connectClientAgent(tx, {
+      approver,
+      organization,
       source: "cli",
-    };
-    const name = `spider CLI · ${row.clientName}`;
-    const baseHandle = `cli-${handleFrom(row.clientName)}`.slice(0, 28);
-
-    // Reuse this person's agent for the same device name, or create one with a free handle.
-    const [existing] = await tx
-      .select({ actor: actors })
-      .from(agents)
-      .innerJoin(actors, eq(agents.actorId, actors.id))
-      .where(
-        and(
-          eq(actors.orgId, organization.id),
-          eq(agents.ownerId, approver.id),
-          eq(actors.name, name),
-          isNull(actors.deactivatedAt),
-        ),
-      )
-      .limit(1);
-
-    let agent = existing?.actor;
-    if (!agent) {
-      const taken = new Set(
-        (
-          await tx
-            .select({ handle: actors.handle })
-            .from(actors)
-            .where(
-              and(
-                eq(actors.orgId, organization.id),
-                like(actors.handle, `${baseHandle}%`),
-              ),
-            )
-        ).map((r) => r.handle),
-      );
-      let handle = baseHandle;
-      for (let n = 2; taken.has(handle); n++) handle = `${baseHandle}-${n}`;
-      [agent] = await tx
-        .insert(actors)
-        .values({
-          orgId: organization.id,
-          type: "agent",
-          name,
-          handle,
-          role: "member",
-        })
-        .returning();
-      if (!agent) throw new Error("Failed to create device agent");
-      await tx.insert(agents).values({
-        actorId: agent.id,
-        ownerId: approver.id,
-        description: "Signed in with spider login",
-      });
-      await recordActivity(tx, ctx, {
-        entityType: "actor",
-        entityId: agent.id,
-        action: "agent.created",
-        changes: { name, handle },
-      });
-    }
-
-    const { secret } = await issueApiKey(
-      tx,
-      ctx,
-      agent.id,
-      `spider login · ${now.toISOString().slice(0, 10)}`,
-    );
+      name: `spider CLI · ${row.clientName}`,
+      baseHandle: `cli-${handleFrom(row.clientName)}`.slice(0, 28),
+      description: "Signed in with spider login",
+      keyName: `spider login · ${now.toISOString().slice(0, 10)}`,
+    });
     await tx
       .update(deviceCodes)
       .set({ status: "consumed" })

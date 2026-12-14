@@ -18,6 +18,7 @@ import { Route as AuthedDeviceRouteImport } from "./routes/_authed/device";
 import { Route as AuthedOnboardingRouteImport } from "./routes/_authed/onboarding";
 import { Route as AgentInviteCodeRouteImport } from "./routes/agent-invite.$code";
 import { Route as AuthedOrgSlugIndexRouteImport } from "./routes/_authed/$orgSlug/index";
+import { Route as AuthedOauthAuthorizeRouteImport } from "./routes/_authed/oauth.authorize";
 import { Route as AuthedOrgSlugDocsIndexRouteImport } from "./routes/_authed/$orgSlug/docs/index";
 import { Route as AuthedOrgSlugDocsDocumentIdRouteImport } from "./routes/_authed/$orgSlug/docs/$documentId";
 import { Route as AuthedOrgSlugDocsGraphRouteImport } from "./routes/_authed/$orgSlug/docs/graph";
@@ -73,6 +74,11 @@ const AuthedOrgSlugIndexRoute = AuthedOrgSlugIndexRouteImport.update({
   id: "/",
   path: "/",
   getParentRoute: () => AuthedOrgSlugRoute,
+} as any);
+const AuthedOauthAuthorizeRoute = AuthedOauthAuthorizeRouteImport.update({
+  id: "/oauth/authorize",
+  path: "/oauth/authorize",
+  getParentRoute: () => AuthedRoute,
 } as any);
 const AuthedOrgSlugDocsIndexRoute = AuthedOrgSlugDocsIndexRouteImport.update({
   id: "/docs/",
@@ -147,6 +153,7 @@ export interface FileRoutesByFullPath {
   "/device": typeof AuthedDeviceRoute;
   "/onboarding": typeof AuthedOnboardingRoute;
   "/agent-invite/$code": typeof AgentInviteCodeRoute;
+  "/oauth/authorize": typeof AuthedOauthAuthorizeRoute;
   "/$orgSlug/": typeof AuthedOrgSlugIndexRoute;
   "/$orgSlug/docs/$documentId": typeof AuthedOrgSlugDocsDocumentIdRoute;
   "/$orgSlug/docs/graph": typeof AuthedOrgSlugDocsGraphRoute;
@@ -167,6 +174,7 @@ export interface FileRoutesByTo {
   "/onboarding": typeof AuthedOnboardingRoute;
   "/agent-invite/$code": typeof AgentInviteCodeRoute;
   "/": typeof AuthedIndexRoute;
+  "/oauth/authorize": typeof AuthedOauthAuthorizeRoute;
   "/$orgSlug": typeof AuthedOrgSlugIndexRoute;
   "/$orgSlug/docs/$documentId": typeof AuthedOrgSlugDocsDocumentIdRoute;
   "/$orgSlug/docs/graph": typeof AuthedOrgSlugDocsGraphRoute;
@@ -190,6 +198,7 @@ export interface FileRoutesById {
   "/_authed/onboarding": typeof AuthedOnboardingRoute;
   "/agent-invite/$code": typeof AgentInviteCodeRoute;
   "/_authed/": typeof AuthedIndexRoute;
+  "/_authed/oauth/authorize": typeof AuthedOauthAuthorizeRoute;
   "/_authed/$orgSlug/": typeof AuthedOrgSlugIndexRoute;
   "/_authed/$orgSlug/docs/$documentId": typeof AuthedOrgSlugDocsDocumentIdRoute;
   "/_authed/$orgSlug/docs/graph": typeof AuthedOrgSlugDocsGraphRoute;
@@ -213,6 +222,7 @@ export interface FileRouteTypes {
     | "/device"
     | "/onboarding"
     | "/agent-invite/$code"
+    | "/oauth/authorize"
     | "/$orgSlug/"
     | "/$orgSlug/docs/$documentId"
     | "/$orgSlug/docs/graph"
@@ -233,6 +243,7 @@ export interface FileRouteTypes {
     | "/onboarding"
     | "/agent-invite/$code"
     | "/"
+    | "/oauth/authorize"
     | "/$orgSlug"
     | "/$orgSlug/docs/$documentId"
     | "/$orgSlug/docs/graph"
@@ -255,6 +266,7 @@ export interface FileRouteTypes {
     | "/_authed/onboarding"
     | "/agent-invite/$code"
     | "/_authed/"
+    | "/_authed/oauth/authorize"
     | "/_authed/$orgSlug/"
     | "/_authed/$orgSlug/docs/$documentId"
     | "/_authed/$orgSlug/docs/graph"
@@ -339,6 +351,13 @@ declare module "@tanstack/react-router" {
       fullPath: "/$orgSlug/";
       preLoaderRoute: typeof AuthedOrgSlugIndexRouteImport;
       parentRoute: typeof AuthedOrgSlugRoute;
+    };
+    "/_authed/oauth/authorize": {
+      id: "/_authed/oauth/authorize";
+      path: "/oauth/authorize";
+      fullPath: "/oauth/authorize";
+      preLoaderRoute: typeof AuthedOauthAuthorizeRouteImport;
+      parentRoute: typeof AuthedRoute;
     };
     "/_authed/$orgSlug/docs/": {
       id: "/_authed/$orgSlug/docs/";
@@ -461,6 +480,7 @@ interface AuthedRouteChildren {
   AuthedDeviceRoute: typeof AuthedDeviceRoute;
   AuthedOnboardingRoute: typeof AuthedOnboardingRoute;
   AuthedIndexRoute: typeof AuthedIndexRoute;
+  AuthedOauthAuthorizeRoute: typeof AuthedOauthAuthorizeRoute;
 }
 
 const AuthedRouteChildren: AuthedRouteChildren = {
@@ -469,6 +489,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedDeviceRoute: AuthedDeviceRoute,
   AuthedOnboardingRoute: AuthedOnboardingRoute,
   AuthedIndexRoute: AuthedIndexRoute,
+  AuthedOauthAuthorizeRoute: AuthedOauthAuthorizeRoute,
 };
 
 const AuthedRouteWithChildren =

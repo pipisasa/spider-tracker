@@ -37,6 +37,7 @@ import { mcpRoutes } from "./mcp";
 import { openApiDocument } from "./openapi";
 import { clientIp, createRateLimiter } from "./rate-limit";
 import { deviceApprovalRoutes, deviceRoutes } from "./routes/device";
+import { oauthApprovalRoutes, oauthRoutes, oauthUrls } from "./routes/oauth";
 import { createRealtime } from "./realtime";
 import { githubSetupRoutes, githubWebhookRoutes } from "./routes/github";
 import { orgRoutes } from "./routes/orgs";
@@ -137,6 +138,18 @@ export function createApp({
   });
   app.route("/device", deviceRoutes(db, env));
 
+  // OAuth for MCP clients (claude.ai connectors, Claude Code): discovery, registration,
+  // authorization and token. Registrations and authorization requests are database rows, so
+  // both are rate limited per client IP.
+  const oauthWrites = createRateLimiter({ limit: 20, windowMs: 60_000 });
+  const limitOAuthWrites: MiddlewareHandler = async (c, next) => {
+    if (!oauthWrites.attempt(ipOf(c))) return tooMany(c);
+    await next();
+  };
+  app.post("/oauth/register", limitOAuthWrites);
+  app.get("/oauth/authorize", limitOAuthWrites);
+  app.route("/", oauthRoutes(db, env));
+
   // Better Auth keys its rate limits on CLIENT_IP_HEADER only: set it to the trusted client IP
   // and drop any copy the client sent.
   app.on(["GET", "POST"], "/api/auth/*", (c) => {
@@ -159,8 +172,14 @@ export function createApp({
     ),
   );
 
-  // MCP over Streamable HTTP, for agents with an API key (Bearer spt_…).
-  app.route("/mcp", mcpRoutes(db, realtime, env.WEB_ORIGIN, github));
+  // MCP over Streamable HTTP, for agents with an API key (Bearer spt_…), which MCP clients
+  // also get over OAuth; a 401 points them at the OAuth metadata.
+  app.route(
+    "/mcp",
+    mcpRoutes(db, realtime, env.WEB_ORIGIN, github, {
+      resourceMetadataUrl: oauthUrls(env.API_ORIGIN).resourceMetadata,
+    }),
+  );
 
   // Agent invites are accepted without a session: the code is the credential (ST-31).
   // Registered before the /v1 auth middleware; rate limited per client IP, and failed codes from
@@ -323,6 +342,7 @@ export function createApp({
   });
 
   app.route("/v1/device", deviceApprovalRoutes(db));
+  app.route("/v1/oauth/requests", oauthApprovalRoutes(db));
 
   // `spider logout`: revoke the key this request was made with.
   app.delete("/v1/api-keys/current", async (c) => {

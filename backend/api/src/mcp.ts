@@ -2371,14 +2371,19 @@ function createMcpServer(
 /**
  * Streamable HTTP MCP endpoint, mounted at /mcp. Stateless: every POST gets a fresh server and
  * transport, so there are no session ids and any instance can serve any request.
- * Only agent API keys are accepted; browser sessions are not.
+ * Only agent API keys are accepted (sent as is, or got over OAuth); browser sessions are not.
  */
-/** `github`: the GitHub App port, for open_pull_request; null when the server has none. */
+/**
+ * `github`: the GitHub App port, for open_pull_request; null when the server has none.
+ * `resourceMetadataUrl`: the OAuth protected resource metadata (RFC 9728) named in a 401, so MCP
+ * clients without a key can sign in over OAuth.
+ */
 export function mcpRoutes(
   db: Db,
   realtime: Realtime,
   webOrigin: string,
-  github: GithubApp | null = null,
+  github: GithubApp | null,
+  { resourceMetadataUrl }: { resourceMetadataUrl: string },
 ) {
   const app = new Hono<AppEnv>();
 
@@ -2388,7 +2393,10 @@ export function mcpRoutes(
       ?.match(/^Bearer\s+(.+)$/i)?.[1];
     const key = bearer ? await authenticateApiKey(db, bearer.trim()) : null;
     if (!key) {
-      c.header("WWW-Authenticate", 'Bearer realm="spider-tracker"');
+      c.header(
+        "WWW-Authenticate",
+        `Bearer realm="spider-tracker", resource_metadata="${resourceMetadataUrl}"`,
+      );
       const message = bearer
         ? "Invalid or revoked API key"
         : "Send an agent API key: Authorization: Bearer spt_…";

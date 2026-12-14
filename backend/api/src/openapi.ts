@@ -19,6 +19,7 @@ import {
   viewFiltersSchema,
   createOrganizationInput,
   deviceCodeInput,
+  oauthClientRegistrationInput,
   relationInput,
   relationKindSchema,
   createProjectInput,
@@ -1288,6 +1289,87 @@ const schemas: Record<string, JsonSchema> = {
     expiresAt: string({ format: "date-time" }),
   }),
   DeviceApproveInput: object({ orgSlug: string() }),
+  ProtectedResourceMetadata: object({
+    resource: string({ format: "uri" }),
+    authorization_servers: { type: "array", items: string({ format: "uri" }) },
+    scopes_supported: { type: "array", items: string() },
+    bearer_methods_supported: { type: "array", items: string() },
+    resource_name: string(),
+  }),
+  AuthorizationServerMetadata: {
+    type: "object",
+    description: "RFC 8414 metadata",
+    properties: {
+      issuer: string({ format: "uri" }),
+      authorization_endpoint: string({ format: "uri" }),
+      token_endpoint: string({ format: "uri" }),
+      registration_endpoint: string({ format: "uri" }),
+    },
+    required: [
+      "issuer",
+      "authorization_endpoint",
+      "token_endpoint",
+      "registration_endpoint",
+    ],
+  },
+  OAuthClientRegistrationInput: fromZod(oauthClientRegistrationInput),
+  OAuthClientRegistration: object({
+    client_id: string(),
+    client_id_issued_at: { type: "integer" },
+    client_name: string(),
+    redirect_uris: { type: "array", items: string({ format: "uri" }) },
+    grant_types: {
+      type: "array",
+      items: string({ enum: ["authorization_code"] }),
+    },
+    response_types: { type: "array", items: string({ enum: ["code"] }) },
+    token_endpoint_auth_method: string({ enum: ["none"] }),
+  }),
+  OAuthTokenInput: {
+    type: "object",
+    properties: {
+      grant_type: string({ const: "authorization_code" }),
+      code: string(),
+      client_id: string(),
+      code_verifier: string({ description: "PKCE verifier (S256)" }),
+      redirect_uri: string({ format: "uri" }),
+      resource: string({ format: "uri" }),
+    },
+    required: ["grant_type", "code", "client_id", "code_verifier"],
+  },
+  OAuthToken: object({
+    access_token: string({
+      description: "The connected client's agent API key (spt_…)",
+    }),
+    token_type: string({ enum: ["Bearer"] }),
+    scope: string({ enum: ["mcp"] }),
+  }),
+  OAuthError: {
+    type: "object",
+    properties: {
+      error: string({
+        enum: [
+          "invalid_request",
+          "invalid_client",
+          "invalid_grant",
+          "unsupported_grant_type",
+          "invalid_target",
+          "invalid_redirect_uri",
+          "invalid_client_metadata",
+        ],
+      }),
+      error_description: string(),
+    },
+    required: ["error"],
+  },
+  OAuthRequest: object({
+    id: string({ format: "uuid" }),
+    clientName: string(),
+    redirectOrigin: string({ format: "uri" }),
+    status: string({ enum: ["pending", "approved", "denied", "consumed"] }),
+    expiresAt: string({ format: "date-time" }),
+  }),
+  OAuthDecision: object({ redirectTo: string({ format: "uri" }) }),
 };
 
 const json = (schema: string) => ({
@@ -1351,6 +1433,10 @@ const userCode = pathParam(
   "userCode",
   'Code shown by spider login, e.g. "WDJB-MJHT"',
 );
+const oauthRequestId = pathParam(
+  "id",
+  "OAuth request id, from the consent page's ?request=",
+);
 const body = (schema: string) => ({ required: true, ...json(schema) });
 /** RFC 8628 endpoints accept JSON or form-encoded bodies. */
 const jsonOrForm = (schema: string) => ({
@@ -1381,6 +1467,108 @@ const paths = {
       summary: "Sign-in methods enabled on this server",
       security: [],
       responses: { "200": ok("Enabled providers", "AuthProviders") },
+    },
+  },
+  "/.well-known/oauth-protected-resource/mcp": {
+    get: {
+      operationId: "protectedResourceMetadata",
+      summary:
+        "OAuth protected resource metadata of /mcp (RFC 9728), named in its 401; also served without the /mcp suffix",
+      security: [],
+      responses: {
+        "200": ok("Resource metadata", "ProtectedResourceMetadata"),
+      },
+    },
+  },
+  "/.well-known/oauth-protected-resource": {
+    get: {
+      operationId: "protectedResourceMetadataRoot",
+      summary: "The same metadata, for clients that don't append the path",
+      security: [],
+      responses: {
+        "200": ok("Resource metadata", "ProtectedResourceMetadata"),
+      },
+    },
+  },
+  "/.well-known/oauth-authorization-server": {
+    get: {
+      operationId: "authorizationServerMetadata",
+      summary:
+        "OAuth authorization server metadata (RFC 8414): authorization code with PKCE S256, public clients, dynamic registration",
+      security: [],
+      responses: {
+        "200": ok("Server metadata", "AuthorizationServerMetadata"),
+      },
+    },
+  },
+  "/oauth/register": {
+    post: {
+      operationId: "registerOAuthClient",
+      summary:
+        "Dynamic client registration (RFC 7591) for MCP clients: redirect URIs must be https, or http on localhost. Rate limited per client IP",
+      security: [],
+      requestBody: {
+        required: true,
+        content: jsonOrForm("OAuthClientRegistrationInput"),
+      },
+      responses: {
+        "201": ok("The registered public client", "OAuthClientRegistration"),
+        "400": {
+          description: "invalid_redirect_uri or invalid_client_metadata",
+          ...json("OAuthError"),
+        },
+        "429": errors["429"],
+      },
+    },
+  },
+  "/oauth/authorize": {
+    get: {
+      operationId: "authorizeOAuthClient",
+      summary:
+        "Start connecting an MCP client (authorization code with PKCE): redirects the browser to the web consent page; errors other than a bad client or redirect URI go back to the client. Rate limited per client IP",
+      security: [],
+      parameters: [
+        "response_type",
+        "client_id",
+        "redirect_uri",
+        "state",
+        "code_challenge",
+        "code_challenge_method",
+        "resource",
+        "scope",
+      ].map((name) => ({ name, in: "query", schema: { type: "string" } })),
+      responses: {
+        "302": {
+          description:
+            "To <WEB_ORIGIN>/oauth/authorize?request=<id>, or back to the client with error and state",
+        },
+        "400": {
+          description: "redirect_uri isn't registered (invalid_request)",
+          ...json("OAuthError"),
+        },
+        "401": {
+          description: "Unknown client (invalid_client)",
+          ...json("OAuthError"),
+        },
+        "429": errors["429"],
+      },
+    },
+  },
+  "/oauth/token": {
+    post: {
+      operationId: "exchangeOAuthCode",
+      summary:
+        "Exchange the code once for the connected client's agent API key (Cache-Control: no-store)",
+      security: [],
+      requestBody: { required: true, content: jsonOrForm("OAuthTokenInput") },
+      responses: {
+        "200": ok("The client's agent key", "OAuthToken"),
+        "400": {
+          description:
+            "Bad, used or expired code, wrong client, redirect URI or verifier (OAuth error)",
+          ...json("OAuthError"),
+        },
+      },
     },
   },
   "/device/code": {
@@ -1522,6 +1710,34 @@ const paths = {
         },
         "503": githubOff,
       },
+    },
+  },
+  "/v1/oauth/requests/{id}": {
+    parameters: [oauthRequestId],
+    get: {
+      operationId: "getOAuthRequest",
+      summary:
+        "An MCP client asking to connect, for the consent page (browser sessions only)",
+      responses: { "200": ok("OAuth request", "OAuthRequest"), ...errors },
+    },
+  },
+  "/v1/oauth/requests/{id}/approve": {
+    parameters: [oauthRequestId],
+    post: {
+      operationId: "approveOAuthRequest",
+      summary:
+        "Connect the MCP client to one of your organizations as its own agent (owners, admins and members; browser sessions only); returns where to send the browser, with the code",
+      requestBody: body("DeviceApproveInput"),
+      responses: { "200": ok("Redirect", "OAuthDecision"), ...errors },
+    },
+  },
+  "/v1/oauth/requests/{id}/deny": {
+    parameters: [oauthRequestId],
+    post: {
+      operationId: "denyOAuthRequest",
+      summary:
+        "Deny the MCP client (browser sessions only); returns where to send the browser, with error=access_denied",
+      responses: { "200": ok("Redirect", "OAuthDecision"), ...errors },
     },
   },
   "/v1/device/{userCode}": {
