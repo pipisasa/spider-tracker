@@ -35,7 +35,7 @@
     },
     "backend/cli": {
       "name": "@repo/cli",
-      "version": "0.1.8",
+      "version": "0.3.0",
       "bin": {
         "spider": "./src/index.ts",
       },
