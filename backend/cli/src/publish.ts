@@ -517,8 +517,8 @@ const apiMessage = (err: unknown) =>
 const isConflict = (err: unknown) =>
   err instanceof SpiderApiError && err.status === 409;
 
-/** How many documents are read from the API at a time. */
-const READ_CONCURRENCY = 8;
+/** How many requests publish has in flight at a time (reads, and saves that touch only their own document). */
+const CONCURRENCY = 8;
 
 /** Runs `fn` on every item, at most `limit` at a time. */
 async function forEachLimit<T>(
@@ -593,7 +593,7 @@ export async function publishDocuments(
   const current = new Map<SourceDoc, DocumentDto>();
   await forEachLimit(
     docs.filter((doc) => doc.id),
-    READ_CONCURRENCY,
+    CONCURRENCY,
     async (doc) => {
       try {
         current.set(doc, await client.documents.get(org, doc.id ?? ""));
@@ -614,9 +614,20 @@ export async function publishDocuments(
     },
   );
 
-  // 2. New documents, with the links that can be resolved so far.
+  // 2. New documents, with the links that can be resolved so far: as if created one by one in the
+  // folder's order, a file's links to the new files before it resolve and those after it wait for
+  // step 3. So a document waits only for the earlier new files it links to; the others are
+  // created alongside it, and the outcome doesn't depend on which request finishes first.
   const unfinished: { doc: SourceDoc; content: string }[] = [];
-  for (const doc of docs.filter((d) => !d.id)) {
+  const fresh = docs.filter((d) => !d.id);
+  const position = new Map(fresh.map((doc, i) => [doc, i]));
+  const settled = new Map(
+    fresh.map((doc) => [doc, Promise.withResolvers<void>()]),
+  );
+  /** Whether `to` is a new file before `doc` (which is new too) in the folder's order. */
+  const before = (to: SourceDoc, doc: SourceDoc) =>
+    (position.get(to) ?? Infinity) < (position.get(doc) ?? -1);
+  const createDoc = async (doc: SourceDoc) => {
     const scope = doc.task
       ? { task: doc.task }
       : (doc.project ?? options.project)
@@ -624,9 +635,19 @@ export async function publishDocuments(
         : {};
     if (dryRun) {
       results.set(doc, { ...base(doc), status: "created" });
-      continue;
+      return;
     }
-    const resolved = resolveLinks(doc, index, idOf);
+    const { pending } = resolveLinks(doc, index, () => null);
+    await Promise.all(
+      pending.map((path) => {
+        const to = index.byPath.get(path);
+        return to && before(to, doc) ? settled.get(to)?.promise : undefined;
+      }),
+    );
+    // New files after this one (and itself) count as not created yet, whether or not they are.
+    const resolved = resolveLinks(doc, index, (to) =>
+      position.has(to) && !before(to, doc) ? null : idOf(to),
+    );
     let created: DocumentDto;
     try {
       created = await client.documents.create(org, {
@@ -642,7 +663,7 @@ export async function publishDocuments(
         status: "failed",
         message: apiMessage(err),
       });
-      continue;
+      return;
     }
     ids.set(doc, created.id);
     const unrecorded = await record(doc, created);
@@ -657,10 +678,16 @@ export async function publishDocuments(
     // Without its id in the file, a second save would be based on nothing: links wait for a rerun.
     if (resolved.pending.length && !unrecorded)
       unfinished.push({ doc, content: resolved.content });
-  }
+  };
+  // Files wait only for earlier ones, which forEachLimit starts first: a waiting file never blocks them.
+  await forEachLimit(fresh, CONCURRENCY, (doc) =>
+    createDoc(doc).finally(() => settled.get(doc)?.resolve()),
+  );
 
   // 3. Content: links to the new documents for those created in step 2, then the existing ones.
-  for (const { doc, content } of unfinished) {
+  // The link saves change only the content of a document this run created, so they don't affect
+  // one another (no rename, no relinking) and go several at a time.
+  await forEachLimit(unfinished, CONCURRENCY, async ({ doc, content }) => {
     const resolved = resolveLinks(doc, index, idOf);
     const result = results.get(doc);
     if (
@@ -669,7 +696,7 @@ export async function publishDocuments(
       !doc.id ||
       resolved.content === content
     )
-      continue;
+      return;
     try {
       const saved = await client.documents.update(org, doc.id, {
         baseVersion: doc.version,
@@ -682,7 +709,7 @@ export async function publishDocuments(
       result.message = `Created, but its links weren't saved: ${apiMessage(err)}`;
       result.status = isConflict(err) ? "conflict" : "failed";
     }
-  }
+  });
 
   for (const doc of docs) {
     const remote = current.get(doc);

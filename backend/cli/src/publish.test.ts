@@ -640,4 +640,65 @@ describe("publishDocuments", () => {
     expect(response.summary.unchanged).toBe(20);
     expect(peak).toBe(8);
   });
+
+  test("new files are created several at a time, each waiting only for the earlier new files it links to (ST-149)", async () => {
+    // As if created one by one in order: links to earlier new files resolve at creation, links to
+    // later ones (and to itself) are saved in step 3, however the requests interleave.
+    const docs = [
+      parseSourceDoc("a.md", "To [[c]] and [[a]]."),
+      parseSourceDoc("b.md", "To [[a]]."),
+      parseSourceDoc("c.md", "To [[b]] and [[a]]."),
+      parseSourceDoc("d.md", "Alone."),
+      parseSourceDoc("e.md", "Alone too."),
+    ];
+    const idOf = (title: string) =>
+      `01a13118-ef01-7aa0-bf37-10e38fb2090${"abcde".indexOf(title)}`;
+    const created: Record<string, string> = {};
+    const updated: Record<string, string> = {};
+    let active = 0;
+    let peak = 0;
+    const response = await publishDocuments({
+      client: fakeClient({
+        create: async (input) => {
+          active += 1;
+          peak = Math.max(peak, active);
+          // Earlier files take longer: a later file that didn't wait would be created first.
+          await new Promise((r) =>
+            setTimeout(r, 10 - "abcde".indexOf(input.title) * 2),
+          );
+          active -= 1;
+          created[input.title] = input.content;
+          return dto(idOf(input.title), 1, input.title, input.content);
+        },
+        update: async (id, input) => {
+          updated[id] = input.content;
+          return dto(id, 2, "", input.content);
+        },
+      }),
+      org: "o",
+      docs,
+      dryRun: false,
+      save: async () => {},
+    });
+    const link = (title: string) => `[[doc:${idOf(title)}]]`;
+    expect(created).toEqual({
+      a: "To [[c]] and [[a]].",
+      b: `To ${link("a")}.`,
+      c: `To ${link("b")} and ${link("a")}.`,
+      d: "Alone.",
+      e: "Alone too.",
+    });
+    expect(updated).toEqual({
+      [idOf("a")]: `To ${link("c")} and ${link("a")}.`,
+    });
+    expect(response.results.map((r) => [r.file, r.version])).toEqual([
+      ["a.md", 2],
+      ["b.md", 1],
+      ["c.md", 1],
+      ["d.md", 1],
+      ["e.md", 1],
+    ]);
+    // a, d and e don't wait for anything.
+    expect(peak).toBeGreaterThanOrEqual(3);
+  });
 });
